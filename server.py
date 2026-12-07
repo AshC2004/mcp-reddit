@@ -1,3 +1,4 @@
+import asyncio
 from enum import Enum
 import json
 from typing import Sequence
@@ -53,14 +54,16 @@ class Comment(BaseModel):
     replies: list['Comment'] = []
 
 
-def _bounded_int(value, default: int, lo: int, hi: int, name: str) -> int:
-    """Validate integer tool args; the MCP SDK does not enforce inputSchema bounds."""
+def _clamp_int(value, default: int, lo: int, hi: int, name: str = "value") -> int:
+    """Validate integer tool args and clamp to [lo, hi]; MCP SDK does not enforce inputSchema bounds."""
     if value is None:
         return default
-    if isinstance(value, bool) or not isinstance(value, int) or not (lo <= value <= hi):
-        raise ValueError(f"{name} must be an integer in [{lo}, {hi}], got {value!r}")
-    return value
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return max(lo, min(hi, value))
 
+
+_bounded_int = _clamp_int
 class PostDetail(BaseModel):
     post: Post
     comments: list[Comment]
@@ -103,11 +106,11 @@ class RedditServer:
         )
 
     def get_frontpage_posts(self, limit: int = 10) -> list[Post]:
+        limit = _clamp_int(limit, 10, 1, 100, "limit")
         posts = []
         for subm in self.client.p.front.pull.hot(limit):
             posts.append(self._build_post(subm))
         return posts
-
     def get_subreddit_info(self, subreddit_name: str) -> SubredditInfo:
         subr = self.client.p.subreddit.fetch_by_name(subreddit_name)
         return SubredditInfo(
@@ -136,44 +139,51 @@ class RedditServer:
         )
 
     def get_subreddit_hot_posts(self, subreddit_name: str, limit: int = 10) -> list[Post]:
+        limit = _clamp_int(limit, 10, 1, 100, "limit")
         posts = []
         for subm in self.client.p.subreddit.pull.hot(subreddit_name, limit):
             posts.append(self._build_post(subm))
         return posts
 
     def get_subreddit_new_posts(self, subreddit_name: str, limit: int = 10) -> list[Post]:
+        limit = _clamp_int(limit, 10, 1, 100, "limit")
         posts = []
         for subm in self.client.p.subreddit.pull.new(subreddit_name, limit):
             posts.append(self._build_post(subm))
         return posts
 
     def get_subreddit_top_posts(self, subreddit_name: str, limit: int = 10, time: str = '') -> list[Post]:
+        limit = _clamp_int(limit, 10, 1, 100, "limit")
         posts = []
         for subm in self.client.p.subreddit.pull.top(subreddit_name, limit, time=time):
             posts.append(self._build_post(subm))
         return posts
 
     def get_subreddit_rising_posts(self, subreddit_name: str, limit: int = 10) -> list[Post]:
+        limit = _clamp_int(limit, 10, 1, 100, "limit")
         posts = []
         for subm in self.client.p.subreddit.pull.rising(subreddit_name, limit):
             posts.append(self._build_post(subm))
         return posts
 
     def get_post_content(self, post_id: str, comment_limit: int = 10, comment_depth: int = 3) -> PostDetail:
+        comment_limit = _clamp_int(comment_limit, 10, 1, 100, "comment_limit")
+        comment_depth = _clamp_int(comment_depth, 3, 1, 10, "comment_depth")
         submission = self.client.p.submission.fetch(post_id)
         post = self._build_post(submission)
         comments = self.get_post_comments(post_id, comment_limit, comment_depth)
         return PostDetail(post=post, comments=comments)
 
     def get_post_comments(self, post_id: str, limit: int = 10, depth: int = 3) -> list[Comment]:
+        limit = _clamp_int(limit, 10, 1, 100, "limit")
+        depth = _clamp_int(depth, 3, 1, 10, "depth")
         comments = []
-        tree_node = self.client.p.comment_tree.fetch(post_id, sort='top', limit=limit)
+        tree_node = self.client.p.comment_tree.fetch(post_id, sort='top', limit=limit, depth=depth)
         for node in tree_node.children:
             comment = self._build_comment_tree(node, depth)
             if comment:
                 comments.append(comment)
         return comments
-
 
 async def serve() -> None:
     server = Server("reddit-mcp")
@@ -346,6 +356,13 @@ async def serve() -> None:
                             "default": 10,
                             "minimum": 1,
                             "maximum": 100
+                        },
+                        "comment_depth": {
+                            "type": "integer",
+                            "description": "Maximum depth of comment tree (default: 3)",
+                            "default": 3,
+                            "minimum": 1,
+                            "maximum": 10
                         }
                     },
                     "required": ["post_id"]
@@ -360,59 +377,63 @@ async def serve() -> None:
         try:
             match name:
                 case RedditTools.GET_FRONTPAGE_POSTS.value:
-                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
-                    result = reddit_server.get_frontpage_posts(limit)
+                    limit = _clamp_int(arguments.get("limit"), 10, 1, 100, "limit")
+                    result = await asyncio.to_thread(reddit_server.get_frontpage_posts, limit)
 
                 case RedditTools.GET_SUBREDDIT_INFO.value:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    result = reddit_server.get_subreddit_info(subreddit_name)
+                    result = await asyncio.to_thread(reddit_server.get_subreddit_info, subreddit_name)
 
                 case RedditTools.GET_SUBREDDIT_HOT_POSTS.value:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
-                    result = reddit_server.get_subreddit_hot_posts(subreddit_name, limit)
+                    limit = _clamp_int(arguments.get("limit"), 10, 1, 100, "limit")
+                    result = await asyncio.to_thread(reddit_server.get_subreddit_hot_posts, subreddit_name, limit)
 
                 case RedditTools.GET_SUBREDDIT_NEW_POSTS.value:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
-                    result = reddit_server.get_subreddit_new_posts(subreddit_name, limit)
+                    limit = _clamp_int(arguments.get("limit"), 10, 1, 100, "limit")
+                    result = await asyncio.to_thread(reddit_server.get_subreddit_new_posts, subreddit_name, limit)
 
                 case RedditTools.GET_SUBREDDIT_TOP_POSTS.value:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
+                    limit = _clamp_int(arguments.get("limit"), 10, 1, 100, "limit")
                     time = arguments.get("time", "")
-                    result = reddit_server.get_subreddit_top_posts(subreddit_name, limit, time)
+                    result = await asyncio.to_thread(
+                        reddit_server.get_subreddit_top_posts, subreddit_name, limit, time
+                    )
 
                 case RedditTools.GET_SUBREDDIT_RISING_POSTS.value:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
-                    result = reddit_server.get_subreddit_rising_posts(subreddit_name, limit)
+                    limit = _clamp_int(arguments.get("limit"), 10, 1, 100, "limit")
+                    result = await asyncio.to_thread(reddit_server.get_subreddit_rising_posts, subreddit_name, limit)
 
                 case RedditTools.GET_POST_CONTENT.value:
                     post_id = arguments.get("post_id")
                     if not post_id:
                         raise ValueError("Missing required argument: post_id")
-                    comment_limit = _bounded_int(arguments.get("comment_limit"), 10, 1, 100, "comment_limit")
-                    comment_depth = _bounded_int(arguments.get("comment_depth"), 3, 1, 10, "comment_depth")
-                    result = reddit_server.get_post_content(post_id, comment_limit, comment_depth)
+                    comment_limit = _clamp_int(arguments.get("comment_limit"), 10, 1, 100, "comment_limit")
+                    comment_depth = _clamp_int(arguments.get("comment_depth"), 3, 1, 10, "comment_depth")
+                    result = await asyncio.to_thread(
+                        reddit_server.get_post_content, post_id, comment_limit, comment_depth
+                    )
 
                 case RedditTools.GET_POST_COMMENTS.value:
                     post_id = arguments.get("post_id")
                     if not post_id:
                         raise ValueError("Missing required argument: post_id")
-                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
-                    result = reddit_server.get_post_comments(post_id, limit)
-
+                    limit = _clamp_int(arguments.get("limit"), 10, 1, 100, "limit")
+                    depth = _clamp_int(arguments.get("comment_depth", arguments.get("depth")), 3, 1, 10, "comment_depth")
+                    result = await asyncio.to_thread(reddit_server.get_post_comments, post_id, limit, depth)
                 case _:
                     raise ValueError(f"Unknown tool: {name}")
 
