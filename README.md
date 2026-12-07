@@ -7,7 +7,7 @@ A Model Context Protocol (MCP) server for accessing Reddit content directly in C
 - Get hot, new, top, and rising posts from any subreddit
 - Fetch subreddit information
 - Get detailed post content with comments
-- Full comment tree traversal
+- Comment tree traversal with configurable depth (default 3, max 10)
 - Support for all post types (text, links, galleries)
 
 ## Installation
@@ -69,7 +69,7 @@ Get rising posts from a subreddit
 Get detailed content of a specific post with comments
 - **post_id** (string, required): Reddit post ID
 - **comment_limit** (int, default: 10): Number of top comments
-- **comment_depth** (int, default: 3): How deep to traverse comment threads
+- **comment_depth** (int, default: 3, range 1–10): How deep to traverse comment threads
 
 ### `get_post_comments`
 Get comments from a post
