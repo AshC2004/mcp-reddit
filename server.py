@@ -53,9 +53,13 @@ class Comment(BaseModel):
     replies: list['Comment'] = []
 
 
-class Moderator(BaseModel):
-    name: str
-
+def _bounded_int(value, default: int, lo: int, hi: int, name: str) -> int:
+    """Validate integer tool args; the MCP SDK does not enforce inputSchema bounds."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not (lo <= value <= hi):
+        raise ValueError(f"{name} must be an integer in [{lo}, {hi}], got {value!r}")
+    return value
 
 class PostDetail(BaseModel):
     post: Post
@@ -158,14 +162,14 @@ class RedditServer:
     def get_post_content(self, post_id: str, comment_limit: int = 10, comment_depth: int = 3) -> PostDetail:
         submission = self.client.p.submission.fetch(post_id)
         post = self._build_post(submission)
-        comments = self.get_post_comments(post_id, comment_limit)
+        comments = self.get_post_comments(post_id, comment_limit, comment_depth)
         return PostDetail(post=post, comments=comments)
 
-    def get_post_comments(self, post_id: str, limit: int = 10) -> list[Comment]:
+    def get_post_comments(self, post_id: str, limit: int = 10, depth: int = 3) -> list[Comment]:
         comments = []
         tree_node = self.client.p.comment_tree.fetch(post_id, sort='top', limit=limit)
         for node in tree_node.children:
-            comment = self._build_comment_tree(node)
+            comment = self._build_comment_tree(node, depth)
             if comment:
                 comments.append(comment)
         return comments
@@ -356,7 +360,7 @@ async def serve() -> None:
         try:
             match name:
                 case RedditTools.GET_FRONTPAGE_POSTS.value:
-                    limit = arguments.get("limit", 10)
+                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
                     result = reddit_server.get_frontpage_posts(limit)
 
                 case RedditTools.GET_SUBREDDIT_INFO.value:
@@ -369,21 +373,21 @@ async def serve() -> None:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = arguments.get("limit", 10)
+                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
                     result = reddit_server.get_subreddit_hot_posts(subreddit_name, limit)
 
                 case RedditTools.GET_SUBREDDIT_NEW_POSTS.value:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = arguments.get("limit", 10)
+                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
                     result = reddit_server.get_subreddit_new_posts(subreddit_name, limit)
 
                 case RedditTools.GET_SUBREDDIT_TOP_POSTS.value:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = arguments.get("limit", 10)
+                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
                     time = arguments.get("time", "")
                     result = reddit_server.get_subreddit_top_posts(subreddit_name, limit, time)
 
@@ -391,22 +395,22 @@ async def serve() -> None:
                     subreddit_name = arguments.get("subreddit_name")
                     if not subreddit_name:
                         raise ValueError("Missing required argument: subreddit_name")
-                    limit = arguments.get("limit", 10)
+                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
                     result = reddit_server.get_subreddit_rising_posts(subreddit_name, limit)
 
                 case RedditTools.GET_POST_CONTENT.value:
                     post_id = arguments.get("post_id")
                     if not post_id:
                         raise ValueError("Missing required argument: post_id")
-                    comment_limit = arguments.get("comment_limit", 10)
-                    comment_depth = arguments.get("comment_depth", 3)
+                    comment_limit = _bounded_int(arguments.get("comment_limit"), 10, 1, 100, "comment_limit")
+                    comment_depth = _bounded_int(arguments.get("comment_depth"), 3, 1, 10, "comment_depth")
                     result = reddit_server.get_post_content(post_id, comment_limit, comment_depth)
 
                 case RedditTools.GET_POST_COMMENTS.value:
                     post_id = arguments.get("post_id")
                     if not post_id:
                         raise ValueError("Missing required argument: post_id")
-                    limit = arguments.get("limit", 10)
+                    limit = _bounded_int(arguments.get("limit"), 10, 1, 100, "limit")
                     result = reddit_server.get_post_comments(post_id, limit)
 
                 case _:
